@@ -93,19 +93,20 @@ function bankOrder(a,b){
  return Number(type(a)!==0)-Number(type(b)!==0)||group(a).localeCompare(group(b),'pt-BR')||type(a)-type(b)||norm(a).localeCompare(norm(b),'pt-BR')||String(a.fil).localeCompare(String(b.fil));
 }
 function bankView(){
- const reports=(db.bankReports||[]).slice().sort((a,b)=>b.end.localeCompare(a.end)),b=reports[0];
- if(!b)return '<div class="panel">Importe o relatório Gerencial Financeiro.</div>';
+ const start=$('start').value,end=$('end').value;
+ const allReports=(db.bankReports||[]).slice().sort((a,b)=>b.end.localeCompare(a.end)),reports=allReports.filter(x=>x.end>=start&&x.end<=end),b=allReports.find(x=>x.end<=end);
+ if(!b)return '<div class="panel">Nenhum fechamento bancário disponível até a data final selecionada.</div>';
  const historyActual=actualSourceMap();
  const t=bankTotals(b),cash=bankTotals(b,x=>bankType(x)==='Caixa')[4],cc=bankTotals(b,x=>bankType(x)==='Conta corrente')[4],inv=bankTotals(b,x=>bankType(x)==='Aplicação')[4],reserved=reservedAt22(b.end),available=reserved===null?null:Math.round((t[4]-reserved)*100)/100;
  const norm=n=>cleanBank(n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim();
  const purposes={'ITAU APLICACAO':'Provisão Décimo Terceiro','BANCO SAFRA APLICACAO':'Banco Terramax','BRADESCO APLICACAO':'Condomínio 40'};
  const purposeRows=Object.entries(purposes).map(([k,label])=>{const a=b.rows.filter(x=>norm(x.name)===k);return [label,money(a.length?a.reduce((n,x)=>n+x.values[4],0)/100:null)]});
- return `<div class="panel"><h3>Posição bancária atual</h3><p class="muted" style="margin:8px 0">Último fechamento: ${date(b.end)} • ${esc(b.name)}</p><div class="cards">${card('Saldo consolidado',money(t[4]),'green')}${card('Contas correntes',money(cc))}${card('Caixas',money(cash))}${card('Aplicações',money(inv))}</div><div class="bank-availability35"><div><small>APLICAÇÕES COM PROPÓSITOS</small><strong>${money(reserved)}</strong><small>Recursos reservados</small></div><div><small>SALDO ATUAL DISPONÍVEL</small><strong>${money(available)}</strong><small>Saldo consolidado − aplicações com propósitos</small></div></div>${reserved===null?'<p class="notice">Uma ou mais aplicações com propósitos não constam no último fechamento. O saldo disponível não pode ser confirmado.</p>':''}<details style="margin:12px 0 18px"><summary>Detalhar aplicações com propósitos</summary>${table(['Propósito','Saldo atual'],purposeRows.concat([['TOTAL RESERVADO',money(reserved)]]))}</details>${table(['Banco','Filial','Tipo','Saldo atual'],b.rows.slice().sort(bankOrder).map(x=>[esc(cleanBank(x.name)),x.fil,bankType(x),money(x.values[4]/100)]).concat([['<strong>TOTAL CONSOLIDADO</strong>','','',`<strong>${money(t[4])}</strong>`]]))}</div><div class="panel"><h3>Histórico de fechamentos importados</h3><p class="muted" style="margin:8px 0">Receitas, despesas e movimento líquido seguem os realizados; saldos anterior e final seguem o fechamento bancário. Sem realizado para todo o período, o movimento não é presumido.</p>${table(['Data','Saldo anterior','Receitas','Despesas','Movimento','Saldo final'],reports.map(x=>bankClosingHistoryRow(x,historyActual)))}</div>`}
+ return `<div class="panel"><h3>Posição bancária até a data final selecionada</h3><p class="muted" style="margin:8px 0">Último fechamento: ${date(b.end)} • ${esc(b.name)}</p><div class="cards">${card('Saldo consolidado',money(t[4]),'green')}${card('Contas correntes',money(cc))}${card('Caixas',money(cash))}${card('Aplicações',money(inv))}</div><div class="bank-availability35"><div><small>APLICAÇÕES COM PROPÓSITOS</small><strong>${money(reserved)}</strong><small>Recursos reservados</small></div><div><small>SALDO ATUAL DISPONÍVEL</small><strong>${money(available)}</strong><small>Saldo consolidado − aplicações com propósitos</small></div></div>${reserved===null?'<p class="notice">Uma ou mais aplicações com propósitos não constam no último fechamento. O saldo disponível não pode ser confirmado.</p>':''}<details style="margin:12px 0 18px"><summary>Detalhar aplicações com propósitos</summary>${table(['Propósito','Saldo atual'],purposeRows.concat([['TOTAL RESERVADO',money(reserved)]]))}</details>${table(['Banco','Filial','Tipo','Saldo atual'],b.rows.slice().sort(bankOrder).map(x=>[esc(cleanBank(x.name)),x.fil,bankType(x),money(x.values[4]/100)]).concat([['<strong>TOTAL CONSOLIDADO</strong>','','',`<strong>${money(t[4])}</strong>`]]))}</div><div class="panel"><h3>Histórico de fechamentos importados</h3><p class="muted" style="margin:8px 0">Receitas, despesas e movimento líquido seguem os realizados; saldos anterior e final seguem o fechamento bancário. Sem realizado para todo o período, o movimento não é presumido.</p>${table(['Data','Saldo anterior','Receitas','Despesas','Movimento','Saldo final'],reports.map(x=>bankClosingHistoryRow(x,historyActual)))}</div>`}
 const renderBankBase=render;render=function(){renderBankBase();if(page===2)$('view').innerHTML=bankView();};page=2;render();
 
 const ACT_SAMPLE=null;
 if(!db.actualReports)db.actualReports=[];
-function acceptActual(txt,name){let range=txt.match(/Período\s+Movimento:\s*A partir de\s+(\d{2}\/\d{2}\/\d{4})\s+até\s+(\d{2}\/\d{2}\/\d{4})/i);if(!range)throw Error('Período de movimento não encontrado');let d=parseDate(range[1]);if(!validDate(d)||d!==parseDate(range[2]))throw Error('Importe um relatório por dia: o PDF consolida o período e não discrimina datas');let p=txt.match(/Total\s+Débito\s*:?\s*([\d.]+,\d{2})/gi),r=txt.match(/Total\s+Crédito\s*:?\s*([\d.]+,\d{2})/gi);if(!p||!r||p.length!==1||r.length!==1)throw Error('Totais únicos de débito e crédito não encontrados');let cents=x=>Math.round(parseNum(x.match(/[\d.]+,\d{2}/)[0])*100);let item={name,date:d,r:cents(r[0]),p:cents(p[0])};db.actualReports=(db.actualReports||[]).filter(x=>x.date!==d);db.actualReports.push(item);save();$('start').value=d;$('end').value=d;go(7)}
+function acceptActual(txt,name){let range=txt.match(/Período\s+Movimento:\s*A partir de\s+(\d{2}\/\d{2}\/\d{4})\s+até\s+(\d{2}\/\d{2}\/\d{4})/i);if(!range)throw Error('Período de movimento não encontrado');let d=parseDate(range[1]);if(!validDate(d)||d!==parseDate(range[2]))throw Error('Importe um relatório por dia: o PDF consolida o período e não discrimina datas');let p=txt.match(/Total\s+Débito\s*:?\s*([\d.]+,\d{2})/gi),r=txt.match(/Total\s+Crédito\s*:?\s*([\d.]+,\d{2})/gi);if(!p||!r||p.length!==1||r.length!==1)throw Error('Totais únicos de débito e crédito não encontrados');let cents=x=>Math.round(parseNum(x.match(/[\d.]+,\d{2}/)[0])*100);let item={name,date:d,r:cents(r[0]),p:cents(p[0])};db.actualReports=(db.actualReports||[]).filter(x=>x.date!==d);db.actualReports.push(item);save();go(7)}
 function reconcile(x){let b=(db.bankReports||[]).find(b=>b.start===x.date&&b.end===x.date);return b?Math.round(bankTotals(b)[3]*100)-(x.r-x.p):null}
 const calcActualBase=calc;calc=function(){for(let x of db.actualReports||[]){let d=ensure(x.date);d[27]=x.r/100;d[29]=x.p/100}let a=calcActualBase();for(let x of a){let b=(db.bankReports||[]).find(b=>b.end===x.date);if(b){x.actual=true;x.realized=bankTotals(b)[4];x.avail=bankTotals(b,z=>bankType(z)!=='Aplicação')[4];x.invest=bankTotals(b,z=>bankType(z)==='Aplicação')[4]}}return a};
 function actualView(){let a=(db.actualReports||[]).filter(x=>x.date >= $('start').value&&x.date <= $('end').value).sort((a,b)=>a.date.localeCompare(b.date)),r=a.reduce((n,x)=>n+x.r,0),p=a.reduce((n,x)=>n+x.p,0);return `<div class="panel"><h3>Movimentos realizados • Interfoc</h3><p class="notice">Total Crédito = recebimentos; Total Débito = pagamentos. Um PDF por dia. Reimportar substitui o dia. A posição bancária não é somada novamente aos movimentos.</p><div class="cards">${card('Recebimentos efetivos',money(r/100),'green')}${card('Pagamentos efetivos',money(p/100),'red')}${card('Resultado líquido',money((r-p)/100),(r-p)<0?'red':'green')}</div>${table(['Data','Recebimentos','Pagamentos','Resultado','Divergência bancária','Conciliação'],a.map(x=>{let v=reconcile(x);return [date(x.date),money(x.r/100),money(x.p/100),money((x.r-x.p)/100),v===null?'—':money(v/100),v===null?'Sem fechamento diário':v===0?'Conferido':'Divergente']}))}</div>`}
@@ -237,7 +238,7 @@ function mergeBranch17(branch,incoming,start,end,name){
 forecastUpload=async function(e){e.preventDefault();const fs=[...$('forecastFile').files];if(!fs.length)return;const before=structuredClone(db);try{for(const f of fs)await importPDF(f);go(5);$('forecastStatus').textContent=fs.length+' PDF(s) importado(s) e conferido(s).';}catch(err){db=before;save();go(5);$('forecastStatus').textContent='Importação cancelada: '+err.message;}};
 const oldReportView17=reportView;
 reportView=function(){const start=$('start').value,end=$('end').value,bs=db.forecastBranches||{};let sum17=(rows)=>rows.reduce((a,x)=>({r:a.r+x.r,p:a.p+x.p}),{r:0,p:0});let data=Object.entries(bs).map(([f,b])=>{const x=sum17(b.rows.filter(x=>x.date>=start&&x.date<=end));return [f,esc(b.name),money(x.r/100),money(x.p/100),money((x.r-x.p)/100)]});let g=reportGroup(),dates=Object.keys(g).filter(d=>d>=start&&d<=end).sort(),tot=sum17(dates.map(d=>g[d])),acc=0;
- const audit=['MTZ','BRT'].map(f=>{const b=bs[f], label=f==='MTZ'?'Matriz (MTZ)':'Britador (BRT)';if(!b)return `<section class="audit-branch"><strong>${label}</strong><p class="muted">Nenhum relatório importado.</p></section>`;const last=b.lastImport||b.coverage?.at(-1),stamp=b.lastImport?.at;const imported=stamp&&!isNaN(Date.parse(stamp))?new Date(stamp).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'Não registrada (base anterior)';const entries=(b.rows||[]).slice().sort((a,b)=>a.date.localeCompare(b.date));return `<section class="audit-branch"><div class="audit-heading"><strong>${label}</strong><div><small>Período do último relatório</small><span>${last?date(last.start)+' a '+date(last.end):'Não informado'}</span></div><div><small>Data de importação</small><span>${esc(imported)}</span></div></div><details><summary>Detalhar lançamentos importados (${entries.length})</summary><p class="muted">Registros vigentes da filial, incluindo períodos anteriores preservados. Valores sintéticos por vencimento original, sem filtro do período do painel.</p>${table(['Vencimento original','Recebimentos','Pagamentos','Data de caixa'],entries.map(x=>[date(x.date),money(x.r/100),money(x.p/100),date(shift(x.date))]))}</details></section>`}).join('');
+ const audit=['MTZ','BRT'].map(f=>{const b=bs[f], label=f==='MTZ'?'Matriz (MTZ)':'Britador (BRT)';if(!b)return `<section class="audit-branch"><strong>${label}</strong><p class="muted">Nenhum relatório importado.</p></section>`;const last=b.lastImport||b.coverage?.at(-1),stamp=b.lastImport?.at;const imported=stamp&&!isNaN(Date.parse(stamp))?new Date(stamp).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'Não registrada (base anterior)';const entries=(b.rows||[]).filter(x=>x.date>=start&&x.date<=end).sort((a,b)=>a.date.localeCompare(b.date));return `<section class="audit-branch"><div class="audit-heading"><strong>${label}</strong><div><small>Período do último relatório</small><span>${last?date(last.start)+' a '+date(last.end):'Não informado'}</span></div><div><small>Data de importação</small><span>${esc(imported)}</span></div></div><details><summary>Detalhar lançamentos importados (${entries.length})</summary><p class="muted">Registros vigentes da filial no período selecionado. Valores sintéticos por vencimento original.</p>${table(['Vencimento original','Recebimentos','Pagamentos','Data de caixa'],entries.map(x=>[date(x.date),money(x.r/100),money(x.p/100),date(shift(x.date))]))}</details></section>`}).join('');
  return `<div class="panel"><h3>Previsão do ERP • MTZ + BRT</h3><p class="notice">${date(start)} a ${date(end)} • Conferência por vencimento original e por filial. O consolidado abaixo usa datas de caixa após deslocamento de recebimentos e pagamentos. Não inclui previsões manuais.</p>${table(['Filial','Arquivo','Recebimentos','Pagamentos','Resultado'],data)}<div class="cards">${card('Recebimentos ERP',money(tot.r/100),'green')}${card('Pagamentos ERP',money(tot.p/100),'red')}${card('Resultado ERP',money((tot.r-tot.p)/100),(tot.r-tot.p)<0?'red':'green')}</div><div class="toolbar"><strong>Recebimentos e pagamentos previstos: próximo dia útil (regra obrigatória).</strong></div><form onsubmit="event.preventDefault();db.holidays=$('hol').value.split(/[,;\s]+/).filter(validDate);save();render()"><label>Feriados adicionais (AAAA-MM-DD)<input id="hol" value="${esc((db.holidays||[]).join(', '))}"></label><button class="primary">Recalcular</button></form><small>Feriados fixos, Carnaval (segunda e terça), Sexta-feira Santa e Corpus Christi considerados. Cadastre feriados locais e outros dias sem expediente.</small>${table(['Data de caixa','Receitas','Despesas','Resultado','Acumulado no período'],dates.map(d=>{let x=g[d];acc+=x.r-x.p;return [date(d),money(x.r/100),money(x.p/100),money((x.r-x.p)/100),money(acc/100)]}))}</div><div class="panel"><h3>Auditoria dos vencimentos originais por filial</h3>${audit}</div>`;
 };
 const render17=render;render=function(){migrate17();render17()};
@@ -509,7 +510,7 @@ async function txSync(){
   let remote=result[0];if(remote&&!txValid(remote.payload))throw Error('A base remota é inválida; nenhum dado foi alterado.');
   const unchanged=async()=>{if(await txHash(txSnapshot().db)!==lh)throw Error('A base mudou durante a operação. Clique em Sincronizar novamente.');};
   const remember=async(row,hash)=>{localStorage.setItem(metaKey,JSON.stringify({revision:row.revision,hash}));txSetStatus('Sincronizado');txShowLastSync(row);};
-  const pull=async(row)=>{await unchanged();txBackup(local);const incoming=structuredClone(row.payload);localStorage.setItem(STORAGE27,JSON.stringify(incoming));const old=txSnapshot();try{db=incoming.db;restored31=incoming;if(validDate(incoming.start||'')&&validDate(incoming.end||'')){$('start').value=incoming.start;$('end').value=incoming.end;}render();save();await remember(row,await txHash(txSnapshot().db));}catch(e){db=old.db;$('start').value=old.start;$('end').value=old.end;localStorage.setItem(STORAGE27,JSON.stringify(old));render();throw e;}};
+  const pull=async(row)=>{await unchanged();txBackup(local);const incoming=structuredClone(row.payload);localStorage.setItem(STORAGE27,JSON.stringify(incoming));const old=txSnapshot();try{db=incoming.db;restored31=incoming;render();save();await remember(row,await txHash(txSnapshot().db));}catch(e){db=old.db;$('start').value=old.start;$('end').value=old.end;localStorage.setItem(STORAGE27,JSON.stringify(old));render();throw e;}};
   if(!remote){
    if(txProfile?.perfil!=='administrador'){txSetStatus('Aguardando a primeira importação do administrador');return;}
    if(!txMeaningful(local)){txSetStatus('Banco vazio • importe a base original primeiro');return;}
@@ -567,7 +568,7 @@ $('txLoginForm').onsubmit=async e=>{
  if(a.user.app_metadata?.terramax_must_change_password===true){a=await txRequirePassword(a,email,password);if(!a?.access_token||!a.user?.id||a.user.app_metadata?.terramax_must_change_password===true)throw Error('Entre novamente com sua nova senha.');}
  txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};if(!await txAuth())throw Error('Acesso bloqueado ou não autorizado.');
  if(txProfile.perfil==='operacional'){if(!txReadOnly)txAdminDraft=txSnapshot();txReadOnly=true;await txReadCloud();}else{if(txReadOnly&&txAdminDraft){db=structuredClone(txAdminDraft.db);$('start').value=txAdminDraft.start;$('end').value=txAdminDraft.end;}txReadOnly=false;txAdminDraft=null;await txAdminLoadOnLogin();}
- f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');txMeasureUsage();if(txReadOnly)txStartLive();
+ txInitTabPeriods();f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');txMeasureUsage();if(txReadOnly)txStartLive();
  }catch(err){txLock(err.message);f.elements.password.value='';}finally{btn.disabled=false;}
 };
 $('txLogoutButton').onclick=async()=>{const token=txSession?.access_token;txLock('Sessão encerrada.');if(token)try{await txRequest('/auth/v1/logout?scope=local','POST',undefined,token);}catch(e){}};
@@ -693,6 +694,40 @@ async function txStartLive(){
 setInterval(()=>txMeasureUsage(),60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(txSession&&txReadOnly){if(txLiveJoined)txLiveCatchUp();else txStartLive();}txMeasureUsage();}});
 window.addEventListener('online',()=>{if(txSession&&txReadOnly){if(txLiveJoined)txLiveCatchUp();else txStartLive();}txMeasureUsage();});
+/* Períodos independentes por aba e por usuário, armazenados apenas no navegador. */
+let txTabPeriods={},txTabDefault=null,txTabOwner=null;
+function txPeriodValid(p){return !!p&&validDate(p.start||'')&&validDate(p.end||'')&&p.start<=p.end;}
+function txCurrentPeriod(){return {start:$('start').value,end:$('end').value};}
+function txApplyPeriod(p){if(txPeriodValid(p)){$('start').value=p.start;$('end').value=p.end;}}
+function txTabKey(){return 'terramax-tab-periods-v1:'+txTabOwner;}
+function txRememberTab(){
+ if(!txTabOwner)return;
+ const p=txCurrentPeriod();if(!txPeriodValid(p))return;
+ txTabPeriods[String(page)]=p;
+ try{localStorage.setItem(txTabKey(),JSON.stringify({defaults:txTabDefault,tabs:txTabPeriods}));}catch(e){}
+}
+function txInitTabPeriods(){
+ txTabOwner=txSession?.user?.id||null;txTabPeriods={};txTabDefault=txCurrentPeriod();
+ if(txTabOwner){try{
+  const saved=JSON.parse(localStorage.getItem(txTabKey())||'null');
+  if(txPeriodValid(saved?.defaults))txTabDefault=saved.defaults;
+  for(const [key,p] of Object.entries(saved?.tabs||{}))if(txPeriodValid(p))txTabPeriods[key]=p;
+ }catch(e){}}
+ txApplyPeriod(txTabPeriods[String(page)]||txTabDefault);txRememberTab();render();
+}
+go=function(i){
+ if(!txTabOwner){page=i;render();return;}
+ const next=(i===3||i===6)?5:(txReadOnly&&i===4?0:i);
+ if(next!==page){txRememberTab();page=next;txApplyPeriod(txTabPeriods[String(page)]||txTabDefault);}
+ render();txRememberTab();
+};
+$('start').onchange=$('end').onchange=()=>{
+ const p=txCurrentPeriod();
+ if(!txPeriodValid(p)){txApplyPeriod(txTabPeriods[String(page)]||txTabDefault);return;}
+ render();txRememberTab();
+};
+const txLockWithoutTabPeriods=txLock;
+txLock=function(message=''){txTabOwner=null;txTabPeriods={};txTabDefault=null;txLockWithoutTabPeriods(message);};
 txLock();
 
 
