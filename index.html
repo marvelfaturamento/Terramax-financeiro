@@ -27,13 +27,10 @@ html.tx-locked body>aside,html.tx-locked body>main{display:none!important}
 .tx-user-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-top:1px solid #dbe7f1;padding:12px 0}.tx-user-row label{display:flex;align-items:center;gap:5px}.tx-user-row input[type=checkbox]{width:auto}.tx-user-row strong{overflow-wrap:anywhere;min-width:160px;flex:1}
 aside{display:flex;flex-direction:column;overflow:hidden}
 aside nav{min-height:0;overflow-y:auto;flex:0 1 auto}
-.tx-health{display:flex;align-items:center;gap:6px;color:#e6f2fd;font-size:10px;line-height:1.3;opacity:.85;padding:1px 2px;white-space:nowrap}
-.tx-health-dot{width:7px;height:7px;border-radius:50%;background:#a3b4c5;flex:none}
-.tx-health[data-state="online"] .tx-health-dot{background:#69dfa1}
-.tx-health[data-state="offline"] .tx-health-dot{background:#fb8a8a}
-.tx-health[data-state="checking"] .tx-health-dot{background:#f5ce78}
-@media(max-width:800px){.tx-sidebar-footer{flex-wrap:wrap}.tx-health{flex-basis:100%}}
-@media print{.tx-health{display:none!important}}
+.tx-usage{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none;color:#a3b4c5;cursor:help}
+.tx-usage[data-level="ok"]{color:#8ce8b4}.tx-usage[data-level="warn"]{color:#f5ce78}.tx-usage[data-level="critical"]{color:#fb8a8a}
+.tx-user-line{display:flex;align-items:center;gap:7px;min-width:0}.tx-user-line #txUserLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media print{.tx-usage{display:none!important}}
 .tx-sidebar-footer{margin-top:auto;padding-top:16px;border-top:1px solid rgba(255,255,255,.17);display:flex;flex-direction:column;gap:9px;color:#fff;flex-shrink:0}
 .tx-account{display:flex;gap:9px;align-items:center;min-width:0}
 .tx-avatar{display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:50%;background:rgba(255,255,255,.13);color:#e7f3ff}
@@ -341,16 +338,26 @@ const txStatus=document.createElement('small');txStatus.setAttribute('role','sta
 const txLastSync=document.createElement('small');
 txLastSync.style.cssText='width:100%;text-align:right;color:var(--muted);font-size:11px';
 txStatus.after(txLastSync);
-let txCloudRevision=null,txPollBusy=false,txSessionEpoch=0,txHealthBusy=false;
+let txCloudRevision=null,txPollBusy=false,txSessionEpoch=0,txUsageBusy=false,txUsageAt=0;
 function txSetStatus(t){txStatus.textContent=t;}
-function txSetHealth(state,detail){
- const el=$('txHealth');if(!el)return;
- const labels={online:'Supabase • Online',offline:'Supabase • Indisponível',checking:'Supabase • Verificando'};
- const label=labels[state]||labels.checking;
- if(el.dataset.state!==state){el.dataset.state=state;$('txHealthLabel').textContent=label;}
- el.title=detail||label;
+function txSetUsage(bytes){
+ const el=$('txUsage');if(!el)return;
+ if(bytes===null){el.textContent='—';el.dataset.level='';el.title='Uso do banco Supabase não aferido';el.setAttribute('aria-label',el.title);return;}
+ const pct=100*bytes/(500*1024*1024),fmt=n=>n.toLocaleString('pt-BR',{maximumFractionDigits:1});
+ el.textContent=fmt(pct)+'%';el.dataset.level=pct>=90?'critical':pct>=70?'warn':'ok';
+ el.title='Banco Supabase: '+fmt(bytes/1048576)+' MB de 500 MB • medido em '+new Date().toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});el.setAttribute('aria-label',el.title);
 }
-function txHealthResult(epoch,state,detail){if(epoch===txSessionEpoch&&txSession)txSetHealth(state,detail);}
+async function txMeasureUsage(force=false){
+ if(txUsageBusy||!txSession||document.hidden||(!force&&Date.now()-txUsageAt<900000))return;
+ const epoch=txSessionEpoch,a=txSession;txUsageBusy=true;
+ try{
+ const result=await txRequest('/rest/v1/rpc/terramax_database_usage_bytes','POST',{},a.access_token);
+ const n=Number(result);if(epoch!==txSessionEpoch||!txSession)return;
+ if(result===null||typeof result!=='number'||!Number.isFinite(n)||n<0)throw Error('Medição inválida');
+ txSetUsage(n);txUsageAt=Date.now();
+ }catch(e){if(epoch===txSessionEpoch){txSetUsage(null);txUsageAt=Date.now();}}
+ finally{txUsageBusy=false;}
+}
 function txShowLastSync(row){const d=row?.updated_at?new Date(row.updated_at):null;txLastSync.textContent=d&&!isNaN(d)?'Última sincronização: '+d.toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'Última sincronização: ainda não realizada';}
 const txCloudMetaPath='/rest/v1/terramax_base_compartilhada?id=eq.1&select=revision,updated_at';
 async function txAdminLastSync(){const a=txSession,epoch=txSessionEpoch;if(!a)return;try{const rows=await txRequest(txCloudMetaPath,'GET',undefined,a.access_token);if(epoch===txSessionEpoch)txShowLastSync(rows?.[0]);}catch(e){if(epoch===txSessionEpoch)txLastSync.textContent='Última sincronização: indisponível';}}
@@ -361,13 +368,8 @@ function txValid(x){return x&&x.db&&Array.isArray(x.db.days)&&Array.isArray(x.db
 async function txRequest(path,method='GET',body,token,prefer){
  const headers={apikey:TX_SYNC_KEY,Authorization:'Bearer '+(token||TX_SYNC_KEY),'Content-Type':'application/json'};
  if(prefer)headers.Prefer=prefer;
- const healthRead=method==='GET'&&path.startsWith('/rest/v1/terramax_base_compartilhada')&&!!txSession,epoch=txSessionEpoch;
- let r,data=null;
- try{
-  r=await fetch(TX_SYNC_URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
-  try{data=await r.json();}catch(e){}
-  if(healthRead)txHealthResult(epoch,r.ok&&Array.isArray(data)?'online':'offline',r.ok&&Array.isArray(data)?'Conexão com a base Terramax verificada às '+new Date().toLocaleTimeString('pt-BR',{timeZone:'America/Sao_Paulo'}):'Não foi possível consultar a base Terramax.');
- }catch(e){if(healthRead)txHealthResult(epoch,'offline','Falha de comunicação com a base Terramax.');throw e;}
+ const r=await fetch(TX_SYNC_URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+ let data=null;try{data=await r.json();}catch(e){}
  if(!r.ok){if(r.status===401){txSession=null;txProfile=null;}throw Error(r.status===401?'Acesso não autorizado. Confira o login.':(data?.message||data?.msg||data?.error_description||('HTTP '+r.status)));}
  return data;
 }
@@ -430,9 +432,10 @@ const txLogin=document.createElement('section');txLogin.id='txLoginScreen';txLog
 document.body.append(txLogin);
 
 const txControls=document.createElement('div');txControls.id='txAccessControls';txControls.className='tx-sidebar-footer';txControls.innerHTML="<div class=\"tx-account\"><span class=\"tx-avatar\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"8\" r=\"3.2\"/><path d=\"M5 20v-1a7 7 0 0 1 14 0v1\"/></svg></span><div class=\"tx-identity\"><span id=\"txUserLabel\"></span><small id=\"txUserRole\"></small></div></div><div class=\"tx-account-actions\"><button id=\"txConfigButton\" type=\"button\" title=\"Configuração\" aria-label=\"Configuração administrativa\" hidden style=\"display:none\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z\"/><path d=\"m10.1 2-.5 2.2-1.8 1-2.2-.6-1.9 3.3 1.7 1.6v2.1l-1.7 1.6 1.9 3.3 2.2-.6 1.8 1 .5 2.2h3.8l.5-2.2 1.8-1 2.2.6 1.9-3.3-1.7-1.6V9.5l1.7-1.6-1.9-3.3-2.2.6-1.8-1-.5-2.2Z\" transform=\"translate(0 1.5)\"/></svg></button><button id=\"txLogoutButton\" type=\"button\" title=\"Sair\" aria-label=\"Sair\"><svg aria-hidden=\"true\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10 17l5-5-5-5M15 12H3m9-8h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-7\"/></svg><span>Sair</span></button></div>";document.querySelector('aside').append(txControls);
-const txHealth=document.createElement('div');txHealth.id='txHealth';txHealth.className='tx-health';txHealth.dataset.state='checking';txHealth.setAttribute('role','status');txHealth.innerHTML='<span class="tx-health-dot" aria-hidden="true"></span><span id="txHealthLabel">Supabase • Verificando</span>';txControls.append(txHealth);
+const txUsage=document.createElement('span');txUsage.id='txUsage';txUsage.className='tx-usage';txUsage.setAttribute('role','status');txUsage.tabIndex=0;
+const txUserLine=document.createElement('div');txUserLine.className='tx-user-line';$('txUserLabel').before(txUserLine);txUserLine.append($('txUserLabel'),txUsage);txSetUsage(null);
 function txRefreshControls(){const admin=txProfile?.perfil==='administrador';txButton.hidden=!admin;txButton.style.display=admin?'':'none';$('txConfigButton').hidden=!admin;$('txConfigButton').style.display=admin?'':'none';const email=txProfile?.email||'';const name=txSession?.user?.user_metadata?.full_name||txSession?.user?.user_metadata?.name||email.split('@')[0];$('txUserLabel').textContent=name;$('txUserLabel').title=email;$('txUserRole').textContent=admin?'Administrador':'Operacional';}
-function txLock(message=''){txSessionEpoch++;txSetHealth('checking','Aguardando autenticação.');txCloudRevision=null;txLastSync.textContent='';txButton.hidden=true;txButton.style.display='none';txSession=null;txProfile=null;document.documentElement.classList.add('tx-locked');txLogin.hidden=false;$('txLoginStatus').textContent=message;const d=$('txAdminDialog');if(d?.open)d.close();}
+function txLock(message=''){txSessionEpoch++;txUsageAt=0;txSetUsage(null);txCloudRevision=null;txLastSync.textContent='';txButton.hidden=true;txButton.style.display='none';txSession=null;txProfile=null;document.documentElement.classList.add('tx-locked');txLogin.hidden=false;$('txLoginStatus').textContent=message;const d=$('txAdminDialog');if(d?.open)d.close();}
 async function txAdminRequest(body,token){const r=await fetch(TX_SYNC_URL+'/functions/v1/terramax-acessos',{method:'POST',headers:{apikey:TX_SYNC_KEY,Authorization:'Bearer '+(token||TX_SYNC_KEY),'Content-Type':'application/json'},body:JSON.stringify(body)});const a=await r.json();if(!r.ok)throw Error(a?.error||'Falha na configuração');return a;}
 $('txLoginForm').onsubmit=async e=>{
  e.preventDefault();const f=e.currentTarget,btn=$('txLoginSubmit'),v=new FormData(f),email=String(v.get('email')).trim(),password=String(v.get('password'));btn.disabled=true;
@@ -441,7 +444,7 @@ $('txLoginForm').onsubmit=async e=>{
  if(!a?.access_token||!a.user?.id)throw Error('Login inválido.');
  txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};if(!await txAuth())throw Error('Acesso bloqueado ou não autorizado.');
  if(txProfile.perfil==='operacional'){if(!txReadOnly)txAdminDraft=txSnapshot();txReadOnly=true;await txReadCloud();}else{if(txReadOnly&&txAdminDraft){db=structuredClone(txAdminDraft.db);$('start').value=txAdminDraft.start;$('end').value=txAdminDraft.end;}txReadOnly=false;txAdminDraft=null;render();txSetStatus('Conectado • clique em Sincronizar');await txAdminLastSync();}
- f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');
+ f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');txMeasureUsage(true);
  }catch(err){txLock(err.message);f.elements.password.value='';}finally{btn.disabled=false;}
 };
 $('txLogoutButton').onclick=async()=>{const token=txSession?.access_token;txLock('Sessão encerrada.');if(token)try{await txRequest('/auth/v1/logout?scope=local','POST',undefined,token);}catch(e){}};
@@ -507,21 +510,13 @@ async function txPollOperator(){
   const row=rows[0],revision=row?String(row.revision):null;
   if(revision!==txCloudRevision)await txReadCloud(true);
   else{txSetStatus(row?'Sincronizado • somente consulta':'Somente consulta • aguardando dados do administrador');txShowLastSync(row);}
- }catch(e){if(epoch===txSessionEpoch){if(!txSession)txLock('Sessão encerrada. Entre novamente.');else{txSetHealth('offline','Falha ao consultar a base Terramax.');txSetStatus('Conexão indisponível • tentando atualizar');}}}
+ }catch(e){if(epoch===txSessionEpoch){if(!txSession)txLock('Sessão encerrada. Entre novamente.');else txSetStatus('Conexão indisponível • tentando atualizar');}}
  finally{txPollBusy=false;}
 }
-async function txCheckAdminHealth(){
- if(txHealthBusy||txBusy||!txSession||txProfile?.perfil!=='administrador'||!txLogin.hidden||document.hidden||$('txAdminDialog')?.open)return;
- const epoch=txSessionEpoch;txHealthBusy=true;
- try{const a=await txAuth();if(epoch!==txSessionEpoch||!a)return;await txRequest(txCloudMetaPath,'GET',undefined,a.access_token);}
- catch(e){if(epoch===txSessionEpoch){if(!txSession)txLock('Sessão encerrada. Entre novamente.');else txSetHealth('offline','Falha ao consultar a base Terramax.');}}
- finally{txHealthBusy=false;}
-}
 setInterval(txPollOperator,5000);
-setInterval(txCheckAdminHealth,30000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){txPollOperator();txCheckAdminHealth();}});
-window.addEventListener('online',()=>{txPollOperator();txCheckAdminHealth();});
-window.addEventListener('offline',()=>{if(txSession)txSetHealth('offline','Dispositivo sem conexão com a internet.');});
+setInterval(()=>txMeasureUsage(),60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){txPollOperator();txMeasureUsage();}});
+window.addEventListener('online',()=>{txPollOperator();txMeasureUsage(true);});
 txLock();
 
 
