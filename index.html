@@ -355,7 +355,14 @@ function monthlyFlowData(){
  const all=calc(),daily=all.filter(d=>d.date>=start&&d.date<=end);
  const first=daily[0],before=all.filter(d=>d.date<start).at(-1);
  const openingBank=(db.bankReports||[]).find(b=>b.start===start&&b.end===start);
- const opening=first?cents15(openingBank?bankTotals(openingBank)[0]:first.openingIsRealized?first.realizedOpening:before?(before.actual?before.realized:before.projected):first.projectedOpening):null;
+ // Saldo de abertura de 2026 confirmado pelo administrador, em centavos.
+ const opening2026=522193689, openingDate2026='2026-01-01';
+ let opening=first?cents15(openingBank?bankTotals(openingBank)[0]:first.openingIsRealized?first.realizedOpening:before?(before.actual?before.realized:before.projected):first.projectedOpening):null;
+ if(start>=openingDate2026&&start<'2027-01-01'){
+  const prior=all.filter(d=>d.date>=openingDate2026&&d.date<start);
+  const carry=monthlyFlowGroups(prior,opening2026,today);
+  opening=carry.at(-1)?.closing??opening2026;
+ }
  const groups=opening===null?[]:monthlyFlowGroups(daily,opening,today);
  const received=groups.reduce((v,g)=>v+g.received,0),paid=groups.reduce((v,g)=>v+g.paid,0);
  const bank=(db.bankReports||[]).filter(b=>b.end<=asOf).sort((a,b)=>a.end.localeCompare(b.end)).at(-1);
