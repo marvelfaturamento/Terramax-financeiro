@@ -315,7 +315,7 @@ const render38=render;render=function(){render38();document.body.classList.toggl
 
 /* Terramax 4.0: login, perfis e base financeira compartilhada. */
 const TX_SYNC_URL='https://aifdbwntyyfjgmxqdwdg.supabase.co', TX_SYNC_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFpZmRid250eXlmamdteHFkd2RnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNDc2ODcsImV4cCI6MjExMTgyMzY4N30.YkqHif6cz5tXBlPTuvx8v0xu-KemiN-jygzodcDuPHs";
-let txSession=null,txBusy=false,txProfile=null;
+let txSession=null,txBusy=false,txProfile=null,txAdminDraft=null,txReadOnly=false;
 const txButton=document.createElement('button');
 txButton.id='txSyncButton';txButton.className='primary';txButton.type='button';txButton.textContent='Sincronizar';
 document.querySelector('.header-actions38').append(txButton);
@@ -342,7 +342,7 @@ async function txAuth(){
  }
  const rows=await txRequest('/rest/v1/terramax_acessos?select=*&user_id=eq.'+encodeURIComponent(txSession.user.id),'GET',undefined,txSession.access_token);
  if(!rows?.[0]?.ativo){txLock('Acesso não autorizado ou bloqueado.');return null;}
- txProfile=rows[0];txRefreshControls();return txSession;
+ const prior=txProfile?.perfil;txProfile=rows[0];if(prior==='administrador'&&txProfile.perfil!=='administrador'){txLock('Seu perfil mudou. Entre novamente.');return null;}txRefreshControls();return txSession;
 }
 function txMeaningful(x){const d=x.db;return d.extra.length>0||d.days.some(a=>Object.keys(a).some(k=>k!=='date'&&a[k]!=null&&a[k]!==0))||!!(d.bankReports?.length||d.actualReports?.length||d.report?.rows?.length||Object.keys(d.forecastBranches||{}).length||d.holidays?.length||d.opening!=null);}
 function txBackup(x){const k=STORAGE27+':sync-backup:'+Date.now();localStorage.setItem(k,JSON.stringify(x));}
@@ -351,6 +351,7 @@ async function txSync(){
  try{
   if(!storageReady27)throw Error('A base local precisa ser recuperada antes de sincronizar.');
   const a=await txAuth();if(!a){txSetStatus('Sincronização cancelada');return;}
+  if(txProfile.perfil==='operacional'){await txReadCloud();return;}
   const token=a.access_token,path='/rest/v1/terramax_base_compartilhada',filter='?id=eq.1',metaKey=STORAGE27+':sync-meta:shared-v4';
   let meta=null;try{meta=JSON.parse(localStorage.getItem(metaKey)||'null');}catch(e){}
   const local=txSnapshot(),lh=await txHash(local.db);
@@ -377,7 +378,7 @@ async function txSync(){
   }
   if(meta.hash===lh){await pull(remote);return;}
   if(Number(meta.revision)!==Number(remote.revision))throw Error('Há alterações locais e na nuvem. Nenhum dado foi sobrescrito; exporte o backup local antes de resolver o conflito.');
-  if(!txProfile?.pode_sincronizar&&txProfile?.perfil!=='administrador')throw Error('Seu acesso permite consultar a base, mas não enviar alterações.');
+  if(txProfile?.perfil!=='administrador')throw Error('Seu acesso permite consultar a base, mas não enviar alterações.');
   if(!txMeaningful(local))throw Error('Envio de base vazia bloqueado.');
   await unchanged();txBackup(local);
   const written=await txRequest(path+filter+'&revision=eq.'+encodeURIComponent(remote.revision),'PATCH',{payload:local,revision:Number(remote.revision)+1,updated_at:new Date().toISOString()},token,'return=representation');
@@ -403,7 +404,8 @@ $('txLoginForm').onsubmit=async e=>{
  const a=await txRequest('/auth/v1/token?grant_type=password','POST',{email,password});
  if(!a?.access_token||!a.user?.id)throw Error('Login inválido.');
  txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};if(!await txAuth())throw Error('Acesso bloqueado ou não autorizado.');
- f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');txSetStatus('Conectado • clique em Sincronizar');
+ if(txProfile.perfil==='operacional'){if(!txReadOnly)txAdminDraft=txSnapshot();txReadOnly=true;await txReadCloud();}else{if(txReadOnly&&txAdminDraft){db=structuredClone(txAdminDraft.db);$('start').value=txAdminDraft.start;$('end').value=txAdminDraft.end;}txReadOnly=false;txAdminDraft=null;render();txSetStatus('Conectado • clique em Sincronizar');}
+ f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');
  }catch(err){txLock(err.message);f.elements.password.value='';}finally{btn.disabled=false;}
 };
 $('txLogoutButton').onclick=async()=>{const token=txSession?.access_token;txLock('Sessão encerrada.');if(token)try{await txRequest('/auth/v1/logout?scope=local','POST',undefined,token);}catch(e){}};
@@ -411,7 +413,7 @@ async function txOpenConfig(){
  try{
  if(!await txAuth()||txProfile.perfil!=='administrador')return;
  let d=$('txAdminDialog');if(!d){d=document.createElement('dialog');d.id='txAdminDialog';document.body.append(d);}
- d.innerHTML='<div class="toolbar"><h2 style="flex:1">Configuração de acessos</h2><button type="button" data-close>Fechar</button></div><p class="muted">Cadastre usuários individuais, defina o perfil e bloqueie ou libere o envio de alterações. Todos os acessos ativos consultam a mesma base financeira.</p><form class="tx-admin-form" id="txNewUser"><h3>Novo usuário</h3><label>E-mail<input name="email" type="email" required></label><label>Senha inicial (mínimo 12 caracteres)<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Perfil<select name="perfil"><option value="operacional">Operacional</option><option value="administrador">Administrador</option></select></label><label style="display:flex;align-items:center"><input type="checkbox" name="sync" checked style="width:auto;min-height:0"> Permitir sincronizar alterações</label><button class="primary" type="submit">Cadastrar usuário</button></form><p id="txAdminStatus" role="status"></p><h3>Usuários cadastrados</h3><div id="txUserList"></div>';
+ d.innerHTML='<div class="toolbar"><h2 style="flex:1">Configuração de acessos</h2><button type="button" data-close>Fechar</button></div><p class="muted">Administrador: acesso completo. Operacional: somente consulta. Libere ou bloqueie o acesso de cada usuário à base financeira.</p><form class="tx-admin-form" id="txNewUser"><h3>Novo usuário</h3><label>E-mail<input name="email" type="email" required></label><label>Senha inicial (mínimo 12 caracteres)<input name="password" type="password" minlength="12" autocomplete="new-password" required></label><label>Perfil<select name="perfil"><option value="operacional">Operacional</option><option value="administrador">Administrador</option></select></label><button class="primary" type="submit">Cadastrar usuário</button></form><p id="txAdminStatus" role="status"></p><h3>Usuários cadastrados</h3><div id="txUserList"></div>';
  d.querySelector('[data-close]').onclick=()=>d.close();
  const msg=t=>$('txAdminStatus').textContent=t;
  const req=async b=>{if(!await txAuth()||txProfile.perfil!=='administrador')throw Error('Acesso administrativo necessário');return txAdminRequest(b,txSession.access_token);};
@@ -421,19 +423,41 @@ async function txOpenConfig(){
  const row=document.createElement('div');row.className='tx-user-row';
  const name=document.createElement('strong');name.textContent=u.email;row.append(name);
  if(u.user_id===txSession.user.id){const x=document.createElement('small');x.textContent='Seu acesso • Administrador';row.append(x);list.append(row);continue;}
- row.insertAdjacentHTML('beforeend','<select aria-label="Perfil"><option value="operacional">Operacional</option><option value="administrador">Administrador</option></select><label><input type="checkbox" data-active>Ativo</label><label><input type="checkbox" data-sync>Sincronizar</label><button type="button" data-save>Salvar</button><button type="button" data-pass>Senha</button>');
- const role=row.querySelector('select'),active=row.querySelector('[data-active]'),sync=row.querySelector('[data-sync]');
- role.value=u.perfil;active.checked=u.ativo;sync.checked=u.pode_sincronizar;const adjust=()=>{if(role.value==='administrador'){sync.checked=true;sync.disabled=true;}else sync.disabled=false;};role.onchange=adjust;adjust();
- row.querySelector('[data-save]').onclick=async()=>{try{await req({action:'update',user_id:u.user_id,perfil:role.value,ativo:active.checked,pode_sincronizar:sync.checked});msg('Permissões salvas.');await refresh();}catch(e){msg(e.message);}};
- row.querySelector('[data-pass]').onclick=()=>{const panel=document.createElement('form');panel.style.cssText='display:flex;gap:8px;width:100%';panel.innerHTML='<input aria-label="Nova senha" placeholder="Nova senha (mín. 12)" type="password" minlength="12" autocomplete="new-password" required><button class="primary" type="submit">Redefinir</button><button type="button">Cancelar</button>';row.append(panel);panel.querySelector('button[type=button]').onclick=()=>panel.remove();panel.onsubmit=async e=>{e.preventDefault();try{await req({action:'password',user_id:u.user_id,password:panel.querySelector('input').value});panel.remove();msg('Senha redefinida.');}catch(e){msg(e.message);}};};
+ row.insertAdjacentHTML('beforeend','<select aria-label="Perfil"><option value="operacional">Operacional</option><option value="administrador">Administrador</option></select><label><input type="checkbox" data-active>Ativo</label><button type="button" data-save>Salvar</button><button type="button" data-pass>Resetar senha</button>');
+ const role=row.querySelector('select'),active=row.querySelector('[data-active]');
+ role.value=u.perfil;active.checked=u.ativo;
+ row.querySelector('[data-save]').onclick=async()=>{try{await req({action:'update',user_id:u.user_id,perfil:role.value,ativo:active.checked,pode_sincronizar:role.value==='administrador'});msg('Permissões salvas.');await refresh();}catch(e){msg(e.message);}};
+ row.querySelector('[data-pass]').onclick=()=>{const panel=document.createElement('form');panel.style.cssText='display:flex;gap:8px;width:100%';panel.innerHTML='<input aria-label="Senha de recuperação" placeholder="Senha de recuperação (mín. 12)" type="password" minlength="12" autocomplete="new-password" required><button class="primary" type="submit">Redefinir</button><button type="button">Cancelar</button>';row.append(panel);panel.querySelector('button[type=button]').onclick=()=>panel.remove();panel.onsubmit=async e=>{e.preventDefault();try{await req({action:'password',user_id:u.user_id,password:panel.querySelector('input').value});panel.remove();msg('Senha redefinida. Informe a nova senha ao usuário por um canal privado.');}catch(e){msg(e.message);}};};
  list.append(row);
  }
  }
- $('txNewUser').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,v=new FormData(f),btn=f.querySelector('button');btn.disabled=true;try{await req({action:'create',email:v.get('email'),password:v.get('password'),perfil:v.get('perfil'),pode_sincronizar:v.has('sync')});f.reset();msg('Usuário cadastrado.');await refresh();}catch(e){msg(e.message);}finally{btn.disabled=false;}};
+ $('txNewUser').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,v=new FormData(f),btn=f.querySelector('button');btn.disabled=true;try{await req({action:'create',email:v.get('email'),password:v.get('password'),perfil:v.get('perfil'),pode_sincronizar:v.get('perfil')==='administrador'});f.reset();msg('Usuário cadastrado.');await refresh();}catch(e){msg(e.message);}finally{btn.disabled=false;}};
  if(!d.open)d.showModal();await refresh();
  }catch(e){alert(e.message);}
 }
 $('txConfigButton').onclick=txOpenConfig;
+const txSaveOriginal=save;save=function(){if(!txReadOnly)txSaveOriginal();};
+const txRenderOriginal=render;render=function(){
+ if(txReadOnly&&page===4)page=0;
+ txRenderOriginal();
+ if(!txReadOnly)return;
+ const v=$('view');
+ for(const form of v.querySelectorAll('form'))form.remove();
+ for(const btn of v.querySelectorAll('button')){
+  const action=btn.getAttribute('onclick')||'';
+  if(/^(?:removeExtra|editManualForecast|deleteManualForecast|cancelManualEdit|resetData|portableExport27|localRestore27)\(/.test(action))btn.remove();
+ }
+ for(const btn of $('nav').querySelectorAll('button'))if(btn.getAttribute('onclick')==='go(4)')btn.remove();
+};
+async function txReadCloud(){
+ const a=txSession;if(!a||txProfile?.perfil!=='operacional')throw Error('Acesso de consulta necessário.');
+ const result=await txRequest('/rest/v1/terramax_base_compartilhada?id=eq.1&select=payload,revision,updated_at','GET',undefined,a.access_token);
+ if(!Array.isArray(result)||result.length>1)throw Error('Resposta de consulta inválida.');
+ if(result[0]&&!txValid(result[0].payload))throw Error('Base financeira inválida.');
+ const row=result[0];db=structuredClone(row?.payload.db||ORIGINAL);
+ if(row?.payload.start&&row?.payload.end&&validDate(row.payload.start)&&validDate(row.payload.end)){$('start').value=row.payload.start;$('end').value=row.payload.end;}
+ render();txSetStatus(row?'Somente consulta • '+new Date(row.updated_at).toLocaleString('pt-BR'):'Somente consulta • aguardando dados do administrador');
+}
 txLock();
 
 
