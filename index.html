@@ -445,11 +445,24 @@ const txUserLine=document.createElement('div');txUserLine.className='tx-user-lin
 function txRefreshControls(){const admin=txProfile?.perfil==='administrador';txButton.hidden=!admin;txButton.style.display=admin?'':'none';$('txConfigButton').hidden=!admin;$('txConfigButton').style.display=admin?'':'none';const email=txProfile?.email||'';const name=txSession?.user?.user_metadata?.full_name||txSession?.user?.user_metadata?.name||email.split('@')[0];$('txUserLabel').textContent=name;$('txUserLabel').title=email;$('txUserRole').textContent=admin?'Administrador':'Operacional';}
 function txLock(message=''){txSessionEpoch++;txStopLive();txAuthFlight=null;txUsageAt=0;txSetUsage(null);txCloudRevision=null;txLastSync.textContent='';txButton.hidden=true;txButton.style.display='none';txSession=null;txProfile=null;document.documentElement.classList.add('tx-locked');txLogin.hidden=false;$('txLoginStatus').textContent=message;const d=$('txAdminDialog');if(d?.open)d.close();}
 async function txAdminRequest(body,token){const r=await fetch(TX_SYNC_URL+'/functions/v1/terramax-acessos',{method:'POST',headers:{apikey:TX_SYNC_KEY,Authorization:'Bearer '+(token||TX_SYNC_KEY),'Content-Type':'application/json'},body:JSON.stringify(body)});const a=await r.json();if(!r.ok)throw Error(a?.error||'Falha na configuração');return a;}
+function txRequirePassword(a,email,current){
+ return new Promise((resolve,reject)=>{
+  const d=document.createElement('dialog');d.id='txPasswordDialog';d.innerHTML='<form style="display:grid;gap:12px;min-width:0"><h2>Crie sua nova senha</h2><p class="muted">A senha temporária deve ser substituída antes de acessar o painel.</p><label>Nova senha<input type="password" name="next" minlength="12" maxlength="128" autocomplete="new-password" required></label><label>Confirme a nova senha<input type="password" name="confirm" minlength="12" maxlength="128" autocomplete="new-password" required></label><p role="status"></p><button class="primary" type="submit">Salvar nova senha</button><button type="button">Cancelar</button></form>';
+  document.body.append(d);const form=d.querySelector('form'),status=d.querySelector('[role=status]'),submit=form.querySelector('[type=submit]'),cancel=form.querySelector('[type=button]');let saved=false;
+  const abort=()=>{if(submit.disabled)return;d.close();d.remove();reject(Error('Troca de senha cancelada. Entre novamente.'));};
+  cancel.onclick=abort;d.oncancel=e=>{e.preventDefault();abort();};
+  form.onsubmit=async e=>{e.preventDefault();const next=form.elements.next.value;if(!saved&&(next!==form.elements.confirm.value||next===current)){status.textContent='As senhas devem coincidir e ser diferentes da temporária.';return;}submit.disabled=true;cancel.disabled=true;
+   try{await txAdminRequest({action:'change_password',current_password:current,password:next},a.access_token);saved=true;d.close();d.remove();resolve(await txRequest('/auth/v1/token?grant_type=password','POST',{email,password:next}));}
+   catch(err){if(saved){reject(Error('Senha alterada. Entre novamente com a nova senha.'));}else{status.textContent=err.message;submit.disabled=false;cancel.disabled=false;}}
+  };d.showModal();
+ });
+}
 $('txLoginForm').onsubmit=async e=>{
  e.preventDefault();const f=e.currentTarget,btn=$('txLoginSubmit'),v=new FormData(f),email=String(v.get('email')).trim(),password=String(v.get('password'));btn.disabled=true;
  try{$('txLoginStatus').textContent='Validando acesso…';
- const a=await txRequest('/auth/v1/token?grant_type=password','POST',{email,password});
+ let a=await txRequest('/auth/v1/token?grant_type=password','POST',{email,password});
  if(!a?.access_token||!a.user?.id)throw Error('Login inválido.');
+ if(a.user.app_metadata?.terramax_must_change_password===true){a=await txRequirePassword(a,email,password);if(!a?.access_token||!a.user?.id||a.user.app_metadata?.terramax_must_change_password===true)throw Error('Entre novamente com sua nova senha.');}
  txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};if(!await txAuth())throw Error('Acesso bloqueado ou não autorizado.');
  if(txProfile.perfil==='operacional'){if(!txReadOnly)txAdminDraft=txSnapshot();txReadOnly=true;await txReadCloud();}else{if(txReadOnly&&txAdminDraft){db=structuredClone(txAdminDraft.db);$('start').value=txAdminDraft.start;$('end').value=txAdminDraft.end;}txReadOnly=false;txAdminDraft=null;render();txSetStatus('Conectado • clique em Sincronizar');await txAdminLastSync();}
  f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');txMeasureUsage();if(txReadOnly)txStartLive();
@@ -469,12 +482,16 @@ async function txOpenConfig(){
  for(const u of users){
  const row=document.createElement('div');row.className='tx-user-row';
  const name=document.createElement('strong');name.textContent=u.email;row.append(name);
- if(u.user_id===txSession.user.id){const x=document.createElement('small');x.textContent='Seu acesso • Administrador';row.append(x);list.append(row);continue;}
- row.insertAdjacentHTML('beforeend','<select aria-label="Perfil"><option value="operacional">Operacional</option><option value="administrador">Administrador</option></select><label><input type="checkbox" data-active>Ativo</label><button type="button" data-save>Salvar</button><button type="button" data-pass>Resetar senha</button>');
+ const own=u.user_id===txSession.user.id;
+ if(own){const x=document.createElement('small');x.textContent='Seu acesso • Administrador';row.append(x);}else{
+ row.insertAdjacentHTML('beforeend','<select aria-label="Perfil"><option value="operacional">Operacional</option><option value="administrador">Administrador</option></select><label><input type="checkbox" data-active>Ativo</label><button type="button" data-save>Salvar</button>');
  const role=row.querySelector('select'),active=row.querySelector('[data-active]');
  role.value=u.perfil;active.checked=u.ativo;
  row.querySelector('[data-save]').onclick=async()=>{try{await req({action:'update',user_id:u.user_id,perfil:role.value,ativo:active.checked,pode_sincronizar:role.value==='administrador'});msg('Permissões salvas.');await refresh();}catch(e){msg(e.message);}};
- row.querySelector('[data-pass]').onclick=()=>{const panel=document.createElement('form');panel.style.cssText='display:flex;gap:8px;width:100%';panel.innerHTML='<input aria-label="Senha de recuperação" placeholder="Senha de recuperação (mín. 12)" type="password" minlength="12" autocomplete="new-password" required><button class="primary" type="submit">Redefinir</button><button type="button">Cancelar</button>';row.append(panel);panel.querySelector('button[type=button]').onclick=()=>panel.remove();panel.onsubmit=async e=>{e.preventDefault();try{await req({action:'password',user_id:u.user_id,password:panel.querySelector('input').value});panel.remove();msg('Senha redefinida. Informe a nova senha ao usuário por um canal privado.');}catch(e){msg(e.message);}};};
+ }
+ row.insertAdjacentHTML('beforeend','<button type="button" data-pass>Resetar senha</button>');
+ const passButton=row.querySelector('[data-pass]');
+ passButton.onclick=()=>{if(row.querySelector('form'))return;const panel=document.createElement('form');panel.style.cssText='display:flex;flex-wrap:wrap;gap:8px;width:100%';panel.innerHTML='<input aria-label="Senha temporária" placeholder="Senha temporária (mín. 12)" type="password" minlength="12" maxlength="128" autocomplete="new-password" required><input aria-label="Confirme a senha temporária" placeholder="Confirme a senha temporária" type="password" minlength="12" maxlength="128" autocomplete="new-password" required><button class="primary" type="submit">Redefinir</button><button type="button">Cancelar</button>';row.append(panel);panel.querySelector('button[type=button]').onclick=()=>panel.remove();panel.onsubmit=async e=>{e.preventDefault();const inputs=panel.querySelectorAll('input'),btn=panel.querySelector('[type=submit]');if(inputs[0].value!==inputs[1].value){msg('As senhas não coincidem.');return;}btn.disabled=true;try{await req({action:'password',user_id:u.user_id,password:inputs[0].value});panel.remove();if(own){alert('Senha temporária definida. Entre novamente para criar sua nova senha.');await $('txLogoutButton').onclick();}else{msg('Senha temporária definida. O usuário deverá criar uma nova senha no próximo login.');}}catch(e){msg(e.message);btn.disabled=false;}};};
  list.append(row);
  }
  }
