@@ -393,6 +393,31 @@ function txAuth(){if(txAuthFlight)return txAuthFlight;const p=txAuthInner();txAu
 
 function txMeaningful(x){const d=x.db;return d.extra.length>0||d.days.some(a=>Object.keys(a).some(k=>k!=='date'&&a[k]!=null&&a[k]!==0))||!!(d.bankReports?.length||d.actualReports?.length||d.report?.rows?.length||Object.keys(d.forecastBranches||{}).length||d.holidays?.length||d.opening!=null);}
 function txBackup(x){const k=STORAGE27+':sync-backup:'+Date.now();localStorage.setItem(k,JSON.stringify(x));}
+async function txAdminLoadOnLogin(){
+ const a=txSession,epoch=txSessionEpoch,metaKey=STORAGE27+':sync-meta:shared-v4';
+ const local=txSnapshot(),lh=await txHash(local.db);
+ let meta=null;try{meta=JSON.parse(localStorage.getItem(metaKey)||'null');}catch(e){}
+ const result=await txRequest('/rest/v1/terramax_base_compartilhada?id=eq.1&select=payload,revision,updated_at','GET',undefined,a.access_token);
+ if(epoch!==txSessionEpoch)return;
+ if(!Array.isArray(result)||result.length>1)throw Error('Resposta de consulta inválida.');
+ const row=result[0];
+ if(!row){render();txSetStatus('Conectado • clique em Sincronizar');txShowLastSync(null);return;}
+ if(!txValid(row.payload))throw Error('Base financeira remota inválida.');
+ const remoteHash=await txHash(row.payload.db);
+ const hasData=local.db.extra.length>0||local.db.days.some(d=>Object.keys(d).some(k=>k!=='date'&&d[k]!=null&&d[k]!==0))||!!(local.db.bankReports?.length||local.db.actualReports?.length||local.db.report?.rows?.length||Object.values(local.db.forecastBranches||{}).some(b=>b.rows?.length));
+ if(remoteHash!==lh&&meta&&meta.hash!==lh&&hasData){render();txSetStatus('Alterações locais pendentes • clique em Sincronizar');txShowLastSync(row);return;}
+ if(remoteHash!==lh){
+  if(hasData)txBackup(local);
+  const incoming=structuredClone(row.payload);
+  if(storageReady27)localStorage.setItem(STORAGE27,JSON.stringify(incoming));
+  db=incoming.db;restored31=incoming;
+  if(validDate(incoming.start||'')&&validDate(incoming.end||'')){$('start').value=incoming.start;$('end').value=incoming.end;}
+ }
+ render();
+ const hash=await txHash(txSnapshot().db);
+ if(storageReady27){save();localStorage.setItem(metaKey,JSON.stringify({revision:row.revision,hash}));}
+ txSetStatus('Sincronizado');txShowLastSync(row);
+}
 async function txSync(){
  if(txBusy)return;txBusy=true;txButton.disabled=true;txButton.textContent='Sincronizando…';
  try{
@@ -464,7 +489,7 @@ $('txLoginForm').onsubmit=async e=>{
  if(!a?.access_token||!a.user?.id)throw Error('Login inválido.');
  if(a.user.app_metadata?.terramax_must_change_password===true){a=await txRequirePassword(a,email,password);if(!a?.access_token||!a.user?.id||a.user.app_metadata?.terramax_must_change_password===true)throw Error('Entre novamente com sua nova senha.');}
  txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};if(!await txAuth())throw Error('Acesso bloqueado ou não autorizado.');
- if(txProfile.perfil==='operacional'){if(!txReadOnly)txAdminDraft=txSnapshot();txReadOnly=true;await txReadCloud();}else{if(txReadOnly&&txAdminDraft){db=structuredClone(txAdminDraft.db);$('start').value=txAdminDraft.start;$('end').value=txAdminDraft.end;}txReadOnly=false;txAdminDraft=null;render();txSetStatus('Conectado • clique em Sincronizar');await txAdminLastSync();}
+ if(txProfile.perfil==='operacional'){if(!txReadOnly)txAdminDraft=txSnapshot();txReadOnly=true;await txReadCloud();}else{if(txReadOnly&&txAdminDraft){db=structuredClone(txAdminDraft.db);$('start').value=txAdminDraft.start;$('end').value=txAdminDraft.end;}txReadOnly=false;txAdminDraft=null;await txAdminLoadOnLogin();}
  f.reset();txLogin.hidden=true;document.documentElement.classList.remove('tx-locked');txMeasureUsage();if(txReadOnly)txStartLive();
  }catch(err){txLock(err.message);f.elements.password.value='';}finally{btn.disabled=false;}
 };
