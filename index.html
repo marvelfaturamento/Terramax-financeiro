@@ -284,4 +284,84 @@ function horizontalDaily28(a){
 }
 const render28=render;render=function(){render28();if((page===1&&!monthly)||(page===flowPage&&flowMode==='daily')){const tables=$('view').querySelectorAll('table');const old=tables[tables.length-1];if(old){const target=old.closest('.scroll')||old;target.outerHTML=horizontalDaily28(rows());}}};
 const render38=render;render=function(){render38();document.body.classList.toggle('dashboard38',page===0);document.body.classList.toggle('import38',names[page]==='Importação');};render();
+
+/* Terramax 3.9: sincronização manual da base integral; autenticação e revisão otimista. */
+const TX_SYNC_URL='https://aifdbwntyyfjgmxqdwdg.supabase.co', TX_SYNC_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFpZmRid250eXlmamdteHFkd2RnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNDc2ODcsImV4cCI6MjExMTgyMzY4N30.YkqHif6cz5tXBlPTuvx8v0xu-KemiN-jygzodcDuPHs";
+let txSession=null,txBusy=false;
+const txButton=document.createElement('button');
+txButton.id='txSyncButton';txButton.className='primary';txButton.type='button';txButton.textContent='Sincronizar';
+document.querySelector('.header-actions38').append(txButton);
+const txStatus=document.createElement('small');txStatus.setAttribute('role','status');txStatus.style.cssText='width:100%;text-align:right;color:var(--muted);font-size:11px';txStatus.textContent='Sincronização sob demanda';document.querySelector('.header-actions38').append(txStatus);
+const txNote=document.querySelector('.brand-note');if(txNote)txNote.innerHTML='Fluxo de caixa • v3.9<br>Base local + sincronização protegida';
+function txSetStatus(t){txStatus.textContent=t;}
+function txSnapshot(){return JSON.parse(JSON.stringify({db,start:$('start').value,end:$('end').value}));}
+function txCanonical(v){if(Array.isArray(v))return v.map(txCanonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,txCanonical(v[k])]));return v;}
+async function txHash(v){const b=new TextEncoder().encode(JSON.stringify(txCanonical(v)));return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');}
+function txValid(x){return x&&x.db&&Array.isArray(x.db.days)&&Array.isArray(x.db.extra)&&x.db.days.every(d=>d&&validDate(d.date));}
+async function txRequest(path,method='GET',body,token,prefer){
+ const headers={apikey:TX_SYNC_KEY,Authorization:'Bearer '+(token||TX_SYNC_KEY),'Content-Type':'application/json'};
+ if(prefer)headers.Prefer=prefer;
+ const r=await fetch(TX_SYNC_URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+ let data=null;try{data=await r.json();}catch(e){}
+ if(!r.ok){if(r.status===401)txSession=null;throw Error(r.status===401?'Acesso não autorizado. Confira o login.':(data?.message||data?.msg||data?.error_description||('HTTP '+r.status)));}
+ return data;
+}
+function txLoginDialog(){
+ return new Promise(resolve=>{
+  const d=document.createElement('dialog');d.style.cssText='border:1px solid #dbe7f1;border-radius:14px;padding:24px;max-width:calc(100vw - 24px);width:380px;color:var(--ink);background:white';
+  d.innerHTML='<form style="display:grid;gap:12px"><h3>Acesso Terramax Financeiro</h3><p class="muted">Entre com o usuário do Supabase autorizado para sincronizar.</p><label>E-mail<input name="email" type="email" autocomplete="username" required></label><label>Senha<input name="password" type="password" autocomplete="current-password" required></label><div class="toolbar"><button type="submit" class="primary">Entrar</button><button type="button" data-cancel>Cancelar</button></div></form>';
+  document.body.append(d);let answer=null;
+  d.querySelector('form').onsubmit=e=>{e.preventDefault();const f=new FormData(e.currentTarget);answer={email:String(f.get('email')).trim(),password:String(f.get('password'))};d.close();};
+  d.querySelector('[data-cancel]').onclick=()=>d.close();d.addEventListener('close',()=>{d.remove();resolve(answer);},{once:true});d.showModal();
+ });
+}
+async function txAuth(){
+ if(txSession&&Date.now()<txSession.expiresAt-30000)return txSession;
+ if(txSession?.refresh_token){try{const a=await txRequest('/auth/v1/token?grant_type=refresh_token','POST',{refresh_token:txSession.refresh_token});txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};return txSession;}catch(e){txSession=null;}}
+ const creds=await txLoginDialog();if(!creds)return null;
+ const a=await txRequest('/auth/v1/token?grant_type=password','POST',creds);if(!a?.user?.id||!a.access_token)throw Error('Resposta de autenticação inválida.');
+ txSession={...a,expiresAt:Date.now()+Number(a.expires_in||3600)*1000};return txSession;
+}
+function txMeaningful(x){const d=x.db;return d.extra.length>0||d.days.some(a=>Object.keys(a).some(k=>k!=='date'&&a[k]!=null&&a[k]!==0))||!!(d.bankReports?.length||d.actualReports?.length||d.report?.rows?.length||Object.keys(d.forecastBranches||{}).length||d.holidays?.length||d.opening!=null);}
+function txBackup(x){const k=STORAGE27+':sync-backup:'+Date.now();localStorage.setItem(k,JSON.stringify(x));}
+async function txSync(){
+ if(txBusy)return;txBusy=true;txButton.disabled=true;txButton.textContent='Sincronizando…';
+ try{
+  if(!storageReady27)throw Error('A base local precisa ser recuperada antes de sincronizar.');
+  const a=await txAuth();if(!a){txSetStatus('Sincronização cancelada');return;}
+  const token=a.access_token,uid=a.user.id,path='/rest/v1/terramax_financeiro_base',filter='?owner_id=eq.'+encodeURIComponent(uid),metaKey=STORAGE27+':sync-meta:'+uid;
+  let meta=null;try{meta=JSON.parse(localStorage.getItem(metaKey)||'null');}catch(e){}
+  const local=txSnapshot(),lh=await txHash(local.db);
+  const result=await txRequest(path+filter+'&select=payload,revision,updated_at','GET',undefined,token);
+  if(!Array.isArray(result)||result.length>1)throw Error('Resposta de sincronização inválida.');
+  let remote=result[0];if(remote&&!txValid(remote.payload))throw Error('A base remota é inválida; nenhum dado foi alterado.');
+  const unchanged=async()=>{if(await txHash(txSnapshot().db)!==lh)throw Error('A base mudou durante a operação. Clique em Sincronizar novamente.');};
+  const remember=async(row,hash)=>{localStorage.setItem(metaKey,JSON.stringify({revision:row.revision,hash}));txSetStatus('Sincronizado • '+new Date(row.updated_at).toLocaleString('pt-BR'));};
+  const pull=async(row)=>{await unchanged();txBackup(local);const incoming=structuredClone(row.payload);localStorage.setItem(STORAGE27,JSON.stringify(incoming));const old=txSnapshot();try{db=incoming.db;restored31=incoming;if(validDate(incoming.start||'')&&validDate(incoming.end||'')){$('start').value=incoming.start;$('end').value=incoming.end;}render();save();await remember(row,await txHash(txSnapshot().db));}catch(e){db=old.db;$('start').value=old.start;$('end').value=old.end;localStorage.setItem(STORAGE27,JSON.stringify(old));render();throw e;}};
+  if(!remote){
+   if(!txMeaningful(local)){txSetStatus('Banco vazio • importe a base original primeiro');return;}
+   if(!confirm('Enviar a base financeira completa deste computador ao Supabase pela primeira vez?')){txSetStatus('Envio cancelado');return;}
+   await unchanged();txBackup(local);
+   const inserted=await txRequest(path,'POST',{owner_id:uid,payload:local,revision:1},token,'return=representation');
+   if(!Array.isArray(inserted)||inserted.length!==1)throw Error('Não foi possível confirmar o envio inicial.');
+   await remember(inserted[0],lh);return;
+  }
+  const rh=await txHash(remote.payload.db);
+  if(rh===lh){await remember(remote,lh);return;}
+  if(!meta){
+   if(txMeaningful(local)&&!confirm('Já existe uma base na nuvem. Baixar a versão do Supabase? Uma cópia dos dados locais será preservada neste navegador.')){txSetStatus('Bases diferentes • nenhuma alteração realizada');return;}
+   await pull(remote);return;
+  }
+  if(meta.hash===lh){await pull(remote);return;}
+  if(Number(meta.revision)!==Number(remote.revision))throw Error('Há alterações locais e na nuvem. Nenhum dado foi sobrescrito; exporte o backup local antes de resolver o conflito.');
+  if(!txMeaningful(local))throw Error('Envio de base vazia bloqueado.');
+  await unchanged();txBackup(local);
+  const written=await txRequest(path+filter+'&revision=eq.'+encodeURIComponent(remote.revision),'PATCH',{payload:local,revision:Number(remote.revision)+1,updated_at:new Date().toISOString()},token,'return=representation');
+  if(!Array.isArray(written)||written.length!==1)throw Error('Outra pessoa sincronizou antes. Nenhum dado foi sobrescrito.');
+  await remember(written[0],lh);
+ }catch(e){txSetStatus('Não sincronizado: '+e.message);alert('Terramax: '+e.message);}
+ finally{txBusy=false;txButton.disabled=false;txButton.textContent='Sincronizar';}
+}
+txButton.addEventListener('click',txSync);
+
 </script></body></html>
