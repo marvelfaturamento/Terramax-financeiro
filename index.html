@@ -331,7 +331,71 @@ function horizontalDaily28(a){
  return `<p class="muted" style="margin:10px 0">Deslize horizontalmente para consultar os dias. Dias realizados têm saldo projetado zerado. O primeiro dia após o fechamento apresenta o saldo inicial realizado; os dias seguintes apresentam saldo inicial projetado. Os indicadores permanecem fixos à esquerda.</p><div class="horizontal-flow" tabindex="0" aria-label="Fluxo diário horizontal"><table><thead><tr><th>Movimentação financeira</th>${a.map(d=>`<th>${date(d.date)}</th>`).join('')}</tr></thead><tbody>${metrics.map(([label,fn,cls])=>`<tr class="${cls||''}"><td>${label}</td>${a.map(d=>`<td>${fn(d)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 const render28=render;render=function(){render28();if((page===1&&!monthly)||(page===flowPage&&flowMode==='daily')){const tables=$('view').querySelectorAll('table');const old=tables[tables.length-1];if(old){const target=old.closest('.scroll')||old;target.outerHTML=horizontalDaily28(rows());}}};
-const render38=render;render=function(){render38();document.body.classList.toggle('dashboard38',page===0);document.body.classList.toggle('import38',names[page]==='Importação');};render();
+
+/* Visão mensal consolidada — mesmos movimentos do fluxo diário, sem duplicar realizado e previsto. */
+function monthlyFlowActive(){
+ const start=$('start').value,end=$('end').value;
+ return validDate(start)&&validDate(end)&&start<=end&&((start.slice(0,7)!==end.slice(0,7))||(page===1&&monthly)||(page===flowPage&&flowMode==='monthly'));
+}
+function monthlyFlowGroups(daily,opening,today){
+ const groups=[];let balance=opening;
+ for(const d of daily){
+  const key=d.date.slice(0,7);let g=groups.at(-1);
+  if(!g||g.key!==key){g={key,label:key.slice(5)+'/'+key.slice(0,4),opening:balance,received:0,paid:0,receivable:0,payable:0,closing:balance};groups.push(g);}
+  if(d.actual&&d.date<=today){g.received+=cents15(d.rr);g.paid+=cents15(d.rp);}
+  else{g.receivable+=cents15(d.pr);g.payable+=cents15(d.pp);}
+  balance=g.opening+g.received-g.paid+g.receivable-g.payable;g.closing=balance;
+ }
+ return groups;
+}
+function monthlyFlowData(){
+ const start=$('start').value,end=$('end').value;
+ const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ const asOf=end<today?end:today;
+ const all=calc(),daily=all.filter(d=>d.date>=start&&d.date<=end);
+ const first=daily[0],before=all.filter(d=>d.date<start).at(-1);
+ const openingBank=(db.bankReports||[]).find(b=>b.start===start&&b.end===start);
+ const opening=first?cents15(openingBank?bankTotals(openingBank)[0]:first.openingIsRealized?first.realizedOpening:before?(before.actual?before.realized:before.projected):first.projectedOpening):null;
+ const groups=opening===null?[]:monthlyFlowGroups(daily,opening,today);
+ const received=groups.reduce((v,g)=>v+g.received,0),paid=groups.reduce((v,g)=>v+g.paid,0);
+ const bank=(db.bankReports||[]).filter(b=>b.end<=asOf).sort((a,b)=>a.end.localeCompare(b.end)).at(-1);
+ const actual=all.filter(d=>d.actual&&d.date<=asOf).at(-1);
+ const consolidated=bank?cents15(bankTotals(bank)[4]):null;
+ const reservedValue=bank?reservedAt22(bank.end):null;
+ const reserved=reservedValue===null?null:cents15(reservedValue);
+ const available=consolidated===null||reserved===null?null:consolidated-reserved;
+ const actualThrough=daily.filter(d=>d.actual&&d.date<=today).at(-1);
+ const expectedActual=opening===null?null:opening+received-paid;
+ const difference=actualThrough&&expectedActual!==null?cents15(actualThrough.realized)-expectedActual:0;
+ return {start,end,today,asOf,opening,groups,received,paid,bank,actual,consolidated,reserved,available,difference};
+}
+const monthlyFlowHeaders=['Mês','Saldo Anterior','Recebimentos','Pagamentos','A Receber','A Pagar','Saldo Final'];
+function monthlyFlowView(){
+ const x=monthlyFlowData(),m=v=>v===null?'—':money(v/100),balanceDate=x.bank?date(x.bank.end):'Sem fechamento bancário';
+ const colors=v=>v===null?'':v<0?'red':'green';
+ const body=x.groups.map(g=>[g.label,m(g.opening),'<span class="green">'+m(g.received)+'</span>','<span class="red">'+m(g.paid)+'</span>',m(g.receivable),m(g.payable),'<strong class="'+colors(g.closing)+'">'+m(g.closing)+'</strong>']);
+ return '<div class="exec-head"><div><h2>Visão Mensal</h2><p class="muted">'+date(x.start)+' a '+date(x.end)+'</p></div><div class="toolbar" style="margin:0">'+(x.start.slice(0,7)===x.end.slice(0,7)?'<button onclick="monthly=false;flowMode=\'daily\';render()">Visão diária</button>':'')+(page===flowPage?'<button onclick="flowMode=\'60\';render()">Projetado 60 dias</button><button onclick="flowMode=\'90\';render()">Projetado 90 dias</button>':'')+'<button onclick="exportMonthlyFlow()">Exportar CSV</button></div></div>'+
+ '<div class="cards">'+card('Saldo Anterior',m(x.opening),colors(x.opening),'Início do período • '+date(x.start))+card('Recebido até hoje',m(x.received),'green','Realizado no período até '+date(x.asOf))+card('Pago até hoje',m(x.paid),'red','Realizado no período até '+date(x.asOf))+'</div>'+
+ '<div class="cards">'+card('Saldo Consolidado',m(x.consolidated),colors(x.consolidated),balanceDate)+card('Aplicações com Propósitos',m(x.reserved),'',balanceDate)+card('Saldo disponível',m(x.available),colors(x.available),balanceDate)+'</div>'+
+ '<div class="panel"><h3 style="margin-bottom:12px">Fluxo de caixa por mês</h3>'+table(monthlyFlowHeaders,body)+'<p class="exec-note">Saldo Final = Saldo Anterior + Recebimentos − Pagamentos + A Receber − A Pagar. O fechamento de cada mês é transportado para o seguinte. Valores previstos de dias realizados não são somados novamente. O saldo consolidado dos cartões é a posição bancária efetiva, não a projeção final.</p>'+
+ (x.difference?'<p class="exec-note">Atenção: os saldos realizados apresentam diferença de '+m(x.difference)+' em relação à soma dos movimentos do período. O saldo final mensal segue a fórmula solicitada, sem ajuste oculto; os cartões preservam a posição bancária importada.</p>':'')+'</div>';
+}
+function exportMonthlyFlow(){
+ const x=monthlyFlowData(),fmt=v=>(v/100).toFixed(2).replace('.',',');
+ const lines=[monthlyFlowHeaders.join(';'),...x.groups.map(g=>[g.label,...[g.opening,g.received,g.paid,g.receivable,g.payable,g.closing].map(fmt)].join(';'))];
+ download('Terramax-fluxo-mensal.csv','\ufeff'+lines.join('\n'));
+}
+
+const render38=render;render=function(){
+ if((page===1||(page===flowPage&&['daily','monthly'].includes(flowMode)))&&monthlyFlowActive()){
+  migrate17();manualEditIndex=null;
+  $('title').textContent=page===1?'Fluxo de Caixa':'Fluxo de Caixa Gerencial';
+  $('nav').innerHTML=[0,1,2,5,7,4,flowPage].map(i=>'<button class="'+(i===page?'active':'')+'" onclick="go('+i+')">'+names[i]+'</button>').join('');
+  $('start').closest('.toolbar').style.display='';
+  $('view').innerHTML=monthlyFlowView();
+ }else render38();
+ document.body.classList.toggle('dashboard38',page===0);document.body.classList.toggle('import38',names[page]==='Importação');
+};render();
 
 /* Terramax 4.0: login, perfis e base financeira compartilhada. */
 const TX_SYNC_URL='https://aifdbwntyyfjgmxqdwdg.supabase.co', TX_SYNC_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFpZmRid250eXlmamdteHFkd2RnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYyNDc2ODcsImV4cCI6MjExMTgyMzY4N30.YkqHif6cz5tXBlPTuvx8v0xu-KemiN-jygzodcDuPHs";
